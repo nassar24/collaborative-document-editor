@@ -1,20 +1,25 @@
+import io
 import json
 import logging
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from xml.etree import ElementTree
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from typing_extensions import Annotated
 
-from db import USERS, connect, init_db
-from importer import to_blocks
+from db import ROLES, USERS, connect, init_db
+from importer import docx_to_blocks, to_blocks
 
 STATIC_DIR = Path(__file__).parent / "static"
+MAX_UPLOAD = 100_000
+ALLOWED_IMPORTS = (".txt", ".md", ".docx")
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
@@ -83,13 +88,9 @@ class Save(Strict):
     version: int
 
 
-class Import(Strict):
-    filename: str = Field(max_length=255)
-    text: str
-
-
 class Share(Strict):
     username: str
+    role: Literal["viewer", "editor"] = "editor"
 
 
 @asynccontextmanager
@@ -101,24 +102,80 @@ async def lifespan(_: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+# --- live presence ---------------------------------------------------------
+# Single-process hub: Railway runs one uvicorn worker, so an in-memory room map
+# is enough. Swapping this for Redis pub/sub would be the first step to scale.
+class Hub:
+    def __init__(self) -> None:
+        self.rooms: dict[int, dict[WebSocket, tuple[str, str]]] = {}
+
+    def peers(self, doc_id: int) -> list[dict]:
+        return [{"user": user, "client": client} for _, (user, client) in self.rooms.get(doc_id, {}).items()]
+
+    async def send(self, ws: WebSocket, payload: dict) -> None:
+        try:
+            await ws.send_json(payload)
+        except Exception:  # the socket is going away; cleanup happens in the handler
+            pass
+
+    async def broadcast(self, doc_id: int, payload: dict, exclude_client: str = "") -> None:
+        for ws, (_, client) in list(self.rooms.get(doc_id, {}).items()):
+            if client != exclude_client:
+                await self.send(ws, payload)
+
+    async def announce(self, doc_id: int) -> None:
+        await self.broadcast(doc_id, {"type": "presence", "peers": self.peers(doc_id)})
+
+
+hub = Hub()
+
+
 def current_user(x_user: str = Header(default="")) -> str:
     if x_user not in USERS:
         raise HTTPException(401, "Unknown user")
     return x_user
 
 
-def accessible_document(doc_id: int, user: str = Depends(current_user)) -> dict:
-    """The owner or a shared user. Strangers get 404, so they cannot tell it exists."""
+def document_access(doc_id: int, user: str) -> dict | None:
+    """The document plus the caller's role, or None when they may not see it.
+
+    The owner has full control; a shared user has the role on their share row
+    (editor or viewer). Strangers get None so routes can answer 404 and avoid
+    leaking whether a document exists.
+    """
     with connect() as conn:
         row = conn.execute(
-            "SELECT id, owner, title, content, version, "
-            "ARRAY(SELECT username FROM shares WHERE document_id = d.id ORDER BY username) AS shared_with "
-            "FROM documents d WHERE id = %s",
+            "SELECT id, owner, title, content, version, updated_at FROM documents WHERE id = %s",
             (doc_id,),
         ).fetchone()
-    if row is None or user not in (row["owner"], *row["shared_with"]):
+        if row is None:
+            return None
+        shares = conn.execute(
+            "SELECT username, role FROM shares WHERE document_id = %s ORDER BY username", (doc_id,)
+        ).fetchall()
+    if user == row["owner"]:
+        role = "owner"
+    else:
+        share = next((s for s in shares if s["username"] == user), None)
+        if share is None:
+            return None
+        role = share["role"]
+    return {**row, "role": role, "shared_with": shares}
+
+
+def accessible_document(doc_id: int, user: str = Depends(current_user)) -> dict:
+    document = document_access(doc_id, user)
+    if document is None:
         raise HTTPException(404, "Document not found")
-    return row
+    return document
+
+
+def require_owner(document: dict, user: str) -> None:
+    if document["owner"] != user:
+        raise HTTPException(403, "Only the owner can do that")
+
+
+# --- routes ----------------------------------------------------------------
 
 
 @app.get("/health")
@@ -132,14 +189,22 @@ def health() -> dict[str, str]:
     return {"status": "ok", "database": "ok"}
 
 
+@app.get("/api/users")
+def list_users() -> list[str]:
+    """The seeded accounts, so the UI never hardcodes them."""
+    return list(USERS)
+
+
 @app.get("/api/documents")
 def list_documents(user: str = Depends(current_user)) -> list[dict]:
     with connect() as conn:
         return conn.execute(
-            "SELECT id, title, owner FROM documents d WHERE owner = %s "
-            "OR EXISTS (SELECT 1 FROM shares WHERE document_id = d.id AND username = %s) "
-            "ORDER BY updated_at DESC",
-            (user, user),
+            "SELECT d.id, d.title, d.owner, d.updated_at, "
+            "CASE WHEN d.owner = %s THEN 'owner' ELSE s.role END AS role "
+            "FROM documents d LEFT JOIN shares s ON s.document_id = d.id AND s.username = %s "
+            "WHERE d.owner = %s OR s.username IS NOT NULL "
+            "ORDER BY d.updated_at DESC",
+            (user, user, user),
         ).fetchall()
 
 
@@ -152,19 +217,32 @@ def create_document(user: str = Depends(current_user)) -> dict:
             "RETURNING id, owner, title, content, version",
             (user, "Untitled", Jsonb(empty)),
         ).fetchone()
-    return {**row, "shared_with": []}
+    return {**row, "role": "owner", "shared_with": []}
 
 
 @app.post("/api/documents/import", status_code=201)
-def import_document(body: Import, user: str = Depends(current_user)) -> dict:
-    name = Path(body.filename)
-    if name.suffix.lower() not in (".txt", ".md"):
-        raise HTTPException(415, "Only .txt and .md files can be imported")
-    if len(body.text.encode(errors="replace")) > 100_000:
+async def import_document(file: UploadFile = File(...), user: str = Depends(current_user)) -> dict:
+    """.txt, .md and .docx become a new editable document owned by the uploader."""
+    name = Path(file.filename or "")
+    suffix = name.suffix.lower()
+    if suffix not in ALLOWED_IMPORTS:
+        raise HTTPException(415, "Only .txt, .md and .docx files can be imported")
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "File is too large (limit 100 KB)")
-    if "\x00" in body.text:
-        raise HTTPException(422, "This does not look like a text file")
-    blocks = to_blocks(body.text.removeprefix("\ufeff"), name.suffix.lower() == ".md")
+    try:
+        if suffix == ".docx":
+            blocks = docx_to_blocks(data)
+        else:
+            if b"\x00" in data:
+                raise HTTPException(422, "This does not look like a text file")
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise HTTPException(422, "File must be UTF-8 text")
+            blocks = to_blocks(text, markdown=suffix == ".md")
+    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError):
+        raise HTTPException(422, "This does not look like a valid .docx file")
     try:
         content = Doc.model_validate({"type": "doc", "content": blocks}).model_dump(exclude_unset=True)
     except ValidationError:
@@ -175,7 +253,7 @@ def import_document(body: Import, user: str = Depends(current_user)) -> dict:
             "RETURNING id, owner, title, content, version",
             (user, name.stem.strip()[:120] or "Untitled", Jsonb(content)),
         ).fetchone()
-    return {**row, "shared_with": []}
+    return {**row, "role": "owner", "shared_with": []}
 
 
 @app.get("/api/documents/{doc_id}")
@@ -184,12 +262,17 @@ def read_document(document: dict = Depends(accessible_document)) -> dict:
 
 
 @app.put("/api/documents/{doc_id}")
-def save_document(
-    body: Save, user: str = Depends(current_user), document: dict = Depends(accessible_document)
+async def save_document(
+    body: Save,
+    user: str = Depends(current_user),
+    x_client: str = Header(default=""),
+    document: dict = Depends(accessible_document),
 ) -> dict:
+    if document["role"] == "viewer":
+        raise HTTPException(403, "You have view-only access to this document")
     # A stale title is a conflict (409 below), not a rename attempt.
     is_rename = body.version == document["version"] and body.title != document["title"]
-    if is_rename and user != document["owner"]:
+    if is_rename and document["role"] != "owner":
         raise HTTPException(403, "Only the owner can rename this document")
     content = body.content.model_dump(exclude_unset=True)
     if len(json.dumps(content)) > 500_000:
@@ -197,29 +280,92 @@ def save_document(
     with connect() as conn:
         row = conn.execute(
             "UPDATE documents SET title = %s, content = %s, version = version + 1, updated_at = now() "
-            "WHERE id = %s AND version = %s RETURNING version",
+            "WHERE id = %s AND version = %s RETURNING version, updated_at",
             (body.title, Jsonb(content), document["id"], body.version),
         ).fetchone()
     if row is None:
         raise HTTPException(409, "A newer version exists. Copy your text, then reopen the document.")
+    await hub.broadcast(
+        document["id"],
+        {"type": "updated", "version": row["version"], "title": body.title, "content": content, "by": user},
+        exclude_client=x_client,
+    )
     return row
 
 
+@app.delete("/api/documents/{doc_id}", status_code=204)
+async def delete_document(user: str = Depends(current_user), document: dict = Depends(accessible_document)):
+    require_owner(document, user)
+    with connect() as conn:
+        conn.execute("DELETE FROM documents WHERE id = %s", (document["id"],))
+    await hub.broadcast(document["id"], {"type": "deleted", "by": user})
+    for ws in list(hub.rooms.get(document["id"], {}).keys()):
+        await ws.close(code=4404)
+    hub.rooms.pop(document["id"], None)
+
+
 @app.post("/api/documents/{doc_id}/shares")
-def share_document(
+async def share_document(
     body: Share, user: str = Depends(current_user), document: dict = Depends(accessible_document)
 ) -> dict:
-    if user != document["owner"]:
-        raise HTTPException(403, "Only the owner can share this document")
+    """Grant access, or change the role of someone who already has it."""
+    require_owner(document, user)
     if body.username not in USERS:
         raise HTTPException(422, "Unknown user")
     if body.username == user:
         raise HTTPException(422, "You already own this document")
     with connect() as conn:
         conn.execute(
-            "INSERT INTO shares VALUES (%s, %s) ON CONFLICT DO NOTHING", (document["id"], body.username)
+            "INSERT INTO shares (document_id, username, role) VALUES (%s, %s, %s) "
+            "ON CONFLICT (document_id, username) DO UPDATE SET role = EXCLUDED.role",
+            (document["id"], body.username, body.role),
         )
-    return {"shared_with": sorted({*document["shared_with"], body.username})}
+        shares = conn.execute(
+            "SELECT username, role FROM shares WHERE document_id = %s ORDER BY username", (document["id"],)
+        ).fetchall()
+    await hub.broadcast(document["id"], {"type": "access", "shared_with": shares})
+    return {"shared_with": shares}
+
+
+@app.delete("/api/documents/{doc_id}/shares/{username}")
+async def revoke_share(
+    username: str, user: str = Depends(current_user), document: dict = Depends(accessible_document)
+) -> dict:
+    require_owner(document, user)
+    with connect() as conn:
+        conn.execute("DELETE FROM shares WHERE document_id = %s AND username = %s", (document["id"], username))
+        shares = conn.execute(
+            "SELECT username, role FROM shares WHERE document_id = %s ORDER BY username", (document["id"],)
+        ).fetchall()
+    await hub.broadcast(document["id"], {"type": "access", "shared_with": shares})
+    return {"shared_with": shares}
+
+
+# --- websocket -------------------------------------------------------------
+# The socket only carries presence and "someone saved" notifications. Saves
+# still go through PUT, so version conflicts stay a plain HTTP response.
+
+
+@app.websocket("/api/documents/{doc_id}/ws")
+async def document_socket(ws: WebSocket, doc_id: int, user: str = "", client: str = "") -> None:
+    if user not in USERS or document_access(doc_id, user) is None:
+        await ws.close(code=4404)
+        return
+    await ws.accept()
+    room = hub.rooms.setdefault(doc_id, {})
+    room[ws] = (user, client or str(id(ws)))
+    await hub.announce(doc_id)
+    try:
+        while True:
+            await ws.receive_text()  # clients only send keepalives; ignore content
+    except WebSocketDisconnect:
+        pass
+    finally:
+        room.pop(ws, None)
+        if room:
+            await hub.announce(doc_id)
+        else:
+            hub.rooms.pop(doc_id, None)
 
 
 # Mounted last so API routes take priority over the React build.
