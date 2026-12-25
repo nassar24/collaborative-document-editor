@@ -30,6 +30,20 @@ function App() {
   const switchUser = (name) => { if (leave()) { setDoc(null); setStatus(''); setUser(name); } };
   const open = (id) => leave() && run(async () => show(await api(user, `/${id}`)));
   const create = () => leave() && run(async () => { show(await api(user, '', 'POST')); await refresh(); });
+  const importFile = (event) => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file || !leave()) return;
+    run(async () => {
+      if (!/\.(txt|md)$/i.test(file.name)) throw new Error('Only .txt and .md files can be imported.');
+      if (file.size > 100_000) throw new Error('File is too large (limit 100 KB).');
+      let text;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
+      catch { throw new Error('File must be UTF-8 text.'); }
+      show(await api(user, '/import', 'POST', { filename: file.name, text }));
+      await refresh();
+    });
+  };
   const save = () => run(async () => {
     setStatus('Saving…');
     const { version } = await api(user, `/${doc.id}`, 'PUT', { title: doc.title, content: doc.content, version: doc.version });
@@ -57,18 +71,23 @@ function App() {
       {list === null && <p>Loading…</p>}
       {documents?.length === 0 && <p>{emptyText}</p>}
       {documents?.map((d) => (
-        <button key={d.id} onClick={() => open(d.id)}>
-          {d.title}{d.owner !== user && <small> · from {d.owner}</small>}
+        <button key={d.id} className="item" aria-current={d.id === doc?.id} onClick={() => open(d.id)}>
+          <span>{d.title}</span>{d.owner !== user && <small>from {d.owner}</small>}
         </button>
       ))}
     </>
   );
 
+  const saving = status === 'Saving…';
+  const tone = status === 'Saved' ? 'ok' : dirty ? 'warn' : '';
+
   return (
     <>
       <header>
         <strong>Docs</strong>
-        <label>Signed in as{' '}
+        <label className="user">
+          <span className="avatar" aria-hidden="true">{user[0].toUpperCase()}</span>
+          Signed in as
           <select value={user} onChange={(e) => switchUser(e.target.value)}>
             {USERS.map((name) => <option key={name}>{name}</option>)}
           </select>
@@ -76,12 +95,20 @@ function App() {
       </header>
       <main>
         <nav>
-          <button onClick={create}>New document</button>
-          {documentList('My documents', list?.filter((d) => d.owner === user), 'No documents yet. Create one to start.')}
+          <button className="primary" onClick={create}>New document</button>
+          <label className="import">
+            Import a file
+            <input type="file" accept=".txt,.md" onChange={importFile} />
+          </label>
+          <p className="hint">.txt or .md, up to 100 KB. Markdown headings and simple lists are converted; other syntax stays as text.</p>
+          {documentList('My documents', list?.filter((d) => d.owner === user), 'No documents yet. Create or import one.')}
           {documentList('Shared with me', list?.filter((d) => d.owner !== user), 'Nothing has been shared with you.')}
         </nav>
         <section>
-          <p role="status">{status}</p>
+          <div className="bar">
+            <p role="status" className={tone}>{status}</p>
+            {doc && <button className="primary" onClick={save} disabled={saving}>Save</button>}
+          </div>
           {doc ? (
             <>
               {isOwner ? (
@@ -91,18 +118,22 @@ function App() {
                       {USERS.filter((name) => name !== user).map((name) => <option key={name}>{name}</option>)}
                     </select>
                   </label>
-                  <button>Share (can edit)</button>
-                  <span>{doc.shared_with.length ? `Shared with: ${doc.shared_with.join(', ')}` : 'Not shared'}</span>
+                  <button>Share</button>
+                  <span>{doc.shared_with.length ? `Can edit: ${doc.shared_with.join(', ')}` : 'Only you have access'}</span>
                   <span role="status">{shareNote}</span>
                 </form>
-              ) : <p>Owned by {doc.owner}. You can edit the text; only the owner can rename or share.</p>}
-              <input aria-label="Title" maxLength={120} value={doc.title} disabled={status === 'Saving…'} readOnly={!isOwner}
+              ) : <p className="share">Owned by {doc.owner}. You can edit the text; only the owner can rename or share.</p>}
+              <input className="title" aria-label="Title" maxLength={120} value={doc.title} disabled={saving} readOnly={!isOwner}
                 onChange={(e) => edit({ title: e.target.value })} />
-              <Editor key={doc.opened} initial={doc.content} disabled={status === 'Saving…'}
-                onChange={(content) => edit({ content })} />
-              <button onClick={save} disabled={status === 'Saving…'}>Save</button>
+              <Editor key={doc.opened} initial={doc.content} disabled={saving} onChange={(content) => edit({ content })} />
             </>
-          ) : <p>Open a document or create a new one.</p>}
+          ) : (
+            <div className="empty">
+              <h1>No document open</h1>
+              <p>Pick one from the list, create a new one, or import a text file.</p>
+              <button className="primary" onClick={create}>New document</button>
+            </div>
+          )}
         </section>
       </main>
     </>

@@ -8,10 +8,11 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from typing_extensions import Annotated
 
 from db import USERS, connect, init_db
+from importer import to_blocks
 
 STATIC_DIR = Path(__file__).parent / "static"
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -82,6 +83,11 @@ class Save(Strict):
     version: int
 
 
+class Import(Strict):
+    filename: str = Field(max_length=255)
+    text: str
+
+
 class Share(Strict):
     username: str
 
@@ -145,6 +151,29 @@ def create_document(user: str = Depends(current_user)) -> dict:
             "INSERT INTO documents (owner, title, content) VALUES (%s, %s, %s) "
             "RETURNING id, owner, title, content, version",
             (user, "Untitled", Jsonb(empty)),
+        ).fetchone()
+    return {**row, "shared_with": []}
+
+
+@app.post("/api/documents/import", status_code=201)
+def import_document(body: Import, user: str = Depends(current_user)) -> dict:
+    name = Path(body.filename)
+    if name.suffix.lower() not in (".txt", ".md"):
+        raise HTTPException(415, "Only .txt and .md files can be imported")
+    if len(body.text.encode(errors="replace")) > 100_000:
+        raise HTTPException(413, "File is too large (limit 100 KB)")
+    if "\x00" in body.text:
+        raise HTTPException(422, "This does not look like a text file")
+    blocks = to_blocks(body.text.removeprefix("\ufeff"), name.suffix.lower() == ".md")
+    try:
+        content = Doc.model_validate({"type": "doc", "content": blocks}).model_dump(exclude_unset=True)
+    except ValidationError:
+        raise HTTPException(422, "File has over 2,000 blocks or a line over 20,000 characters")
+    with connect() as conn:
+        row = conn.execute(
+            "INSERT INTO documents (owner, title, content) VALUES (%s, %s, %s) "
+            "RETURNING id, owner, title, content, version",
+            (user, name.stem.strip()[:120] or "Untitled", Jsonb(content)),
         ).fetchone()
     return {**row, "shared_with": []}
 

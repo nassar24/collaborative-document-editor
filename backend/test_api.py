@@ -26,6 +26,11 @@ def call(user, method, path, body=None):
         return error.code, json.load(error)
 
 
+def call_delete(doc_id):
+    with connect() as conn:
+        conn.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+
+
 class DocumentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -70,3 +75,10 @@ class DocumentTests(unittest.TestCase):
         saved = call("alice", "GET", self.path)[1]
         self.assertEqual((saved["title"], saved["version"], saved["shared_with"]), ("Untitled", 2, ["bob"]))
         self.assertEqual(call("carol", "GET", self.path)[0], 404)
+
+    def test_import_markdown_and_reject_other_types(self):
+        status, doc = call("alice", "POST", "/import", {"filename": "notes.md", "text": "# Goals\n- ship"})
+        self.addCleanup(call_delete, doc["id"])
+        self.assertEqual((status, doc["title"]), (201, "notes"))
+        self.assertEqual([b["type"] for b in doc["content"]["content"]], ["heading", "bulletList"])
+        self.assertEqual(call("alice", "POST", "/import", {"filename": "a.pdf", "text": "x"})[0], 415)

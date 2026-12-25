@@ -10,13 +10,13 @@ export const extensions = [StarterKit.configure({
 })];
 
 const BUTTONS = [
-  ['Bold', 'bold', (c) => c.toggleBold()],
-  ['Italic', 'italic', (c) => c.toggleItalic()],
-  ['Underline', 'underline', (c) => c.toggleUnderline()],
-  ['H1', 'heading', (c) => c.toggleHeading({ level: 1 }), { level: 1 }],
-  ['H2', 'heading', (c) => c.toggleHeading({ level: 2 }), { level: 2 }],
-  ['Bulleted list', 'bulletList', (c) => c.toggleBulletList()],
-  ['Numbered list', 'orderedList', (c) => c.toggleOrderedList()],
+  ['Bold', 'B', 'bold', (c) => c.toggleBold()],
+  ['Italic', 'I', 'italic', (c) => c.toggleItalic()],
+  ['Underline', 'U', 'underline', (c) => c.toggleUnderline()],
+  ['Heading 1', 'H1', 'heading', (c) => c.toggleHeading({ level: 1 }), { level: 1 }],
+  ['Heading 2', 'H2', 'heading', (c) => c.toggleHeading({ level: 2 }), { level: 2 }],
+  ['Bulleted list', '• List', 'bulletList', (c) => c.toggleBulletList()],
+  ['Numbered list', '1. List', 'orderedList', (c) => c.toggleOrderedList()],
 ];
 
 export default function Editor({ initial, disabled, onChange }) {
@@ -32,9 +32,10 @@ export default function Editor({ initial, disabled, onChange }) {
   return (
     <>
       <div className="toolbar">
-        {BUTTONS.map(([label, name, toggle, attrs]) => (
-          <button key={label} type="button" disabled={disabled} aria-pressed={editor.isActive(name, attrs)}
-            onClick={() => toggle(editor.chain().focus()).run()}>{label}</button>
+        {BUTTONS.map(([label, face, name, toggle, attrs]) => (
+          <button key={label} type="button" title={label} aria-label={label} data-mark={name}
+            onMouseDown={(e) => e.preventDefault()} disabled={disabled} aria-pressed={editor.isActive(name, attrs)}
+            onClick={() => toggle(editor.chain().focus()).run()}>{face}</button>
         ))}
       </div>
       <EditorContent editor={editor} />
