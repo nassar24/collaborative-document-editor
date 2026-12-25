@@ -75,10 +75,13 @@ rejected or asked for changes when the output was not good enough.
 5. **Neon migration** was applied to the real database with the app's own `init_db()` and the
    `shares` rows were inspected: existing rows became `role = 'editor'`, which matches how
    they behaved before roles existed.
-6. **Not verified here:** `docker build` (the container runtime on this machine would not
-   start) and the deployed URL after the final push. The Railway build uses the same
-   `Dockerfile` that produced the previously working step-5 deployment, plus two pure-Python
-   requirements (`python-multipart`, `websockets`).
+6. **Deployment:** the final push to `main` triggered Railway's Docker build, and the live URL
+   was then checked end to end: `/health`, `/api/users`, the document lists for all three
+   users, the new UI, the seeded sample document, and two live tabs showing presence
+   ("bob is here") and the role-gated view. The Neon database was migrated in place by the
+   app's own `init_db()` at boot. The only thing not exercised locally was `docker build`
+   itself, because the container runtime on this machine would not start; Railway's build
+   is the proof that the image works.
 
 ## What I would do differently with AI next time
 

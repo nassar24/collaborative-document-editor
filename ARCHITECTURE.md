@@ -110,9 +110,10 @@ a dropped tab cleans itself up in the `finally` branch.
   tests, standard library only.
 - Browser checks were done against a local server with two tabs (alice + bob) for presence,
   live updates, role change, viewer restrictions, autosave, conflict banner, import, and delete.
-- Not verified in this environment: the Docker image build (no working container runtime on the
-  machine) and the production URL from a second machine. Neon migration was applied and
-  inspected directly with the project's own `init_db()`.
+- Not verified locally: the Docker image build (the container runtime on the machine would not
+  start). It is verified in production: Railway builds the same `Dockerfile` on push, and the
+  live URL was checked after deployment (health, user lists, sample document, live presence
+  from two tabs). The Neon migration was applied and inspected directly with `init_db()`.
 
 ## If there were another few hours
 
