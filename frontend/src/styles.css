@@ -1,0 +1,7 @@
+body { margin: 0; font: 16px system-ui, sans-serif; background: #eef1f4; color: #17212b; }
+header { display: flex; justify-content: space-between; padding: 12px 20px; background: #123a5a; color: #fff; }
+main { display: grid; grid-template-columns: 240px minmax(0, 800px); gap: 20px; padding: 20px; }
+nav button { display: block; width: 100%; margin-bottom: 6px; padding: 8px; text-align: left; }
+input, textarea { box-sizing: border-box; width: 100%; margin-bottom: 10px; padding: 12px; font: inherit; border: 1px solid #b8c2cc; }
+textarea { min-height: 60vh; }
+@media (max-width: 700px) { main { grid-template-columns: 1fr; } }
