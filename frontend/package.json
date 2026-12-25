@@ -1,1 +1,1 @@
-{"name":"docs","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"19.3.1","react-dom":"19.3.1"},"devDependencies":{"vite":"8.4.6"}}
+{"name":"docs","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"@tiptap/pm":"3.35.3","@tiptap/react":"3.35.3","@tiptap/starter-kit":"3.35.3","react":"19.3.1","react-dom":"19.3.1"},"devDependencies":{"vite":"8.4.6"}}

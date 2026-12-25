@@ -1,14 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from './api';
+import Editor from './Editor';
 import './styles.css';
-
-// Editor JSON <-> textarea text: one paragraph per line.
-const toText = (doc) => doc.content.map((p) => (p.content ?? []).map((t) => t.text).join('')).join('\n');
-const toDoc = (text) => ({
-  type: 'doc',
-  content: text.split('\n').map((line) => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })),
-});
 
 function App() {
   const [user, setUser] = useState('alice');
@@ -20,8 +14,8 @@ function App() {
   const run = (task) => task().catch((error) => setStatus(error.message));
   const refresh = async () => setList(await api(user));
   const leave = () => !dirty || window.confirm('Discard unsaved changes?');
-  const show = (d) => { setDoc({ ...d, text: toText(d.content) }); setStatus('Saved'); };
-  const edit = (change) => { setDoc({ ...doc, ...change }); setStatus('Unsaved changes'); };
+  const show = (d) => { setDoc({ ...d, opened: Date.now() }); setStatus('Saved'); };
+  const edit = (change) => { setDoc((current) => ({ ...current, ...change })); setStatus('Unsaved changes'); };
 
   useEffect(() => { setList(null); run(refresh); }, [user]);
   useEffect(() => {
@@ -35,7 +29,7 @@ function App() {
   const create = () => leave() && run(async () => { show(await api(user, '', 'POST')); await refresh(); });
   const save = () => run(async () => {
     setStatus('Saving…');
-    const { version } = await api(user, `/${doc.id}`, 'PUT', { title: doc.title, content: toDoc(doc.text), version: doc.version });
+    const { version } = await api(user, `/${doc.id}`, 'PUT', { title: doc.title, content: doc.content, version: doc.version });
     setDoc((current) => ({ ...current, version }));
     setStatus('Saved');
     await refresh();
@@ -65,8 +59,8 @@ function App() {
             <>
               <input aria-label="Title" maxLength={120} value={doc.title} disabled={status === 'Saving…'}
                 onChange={(e) => edit({ title: e.target.value })} />
-              <textarea aria-label="Content" value={doc.text} disabled={status === 'Saving…'}
-                onChange={(e) => edit({ text: e.target.value })} />
+              <Editor key={doc.opened} initial={doc.content} disabled={status === 'Saving…'}
+                onChange={(content) => edit({ content })} />
               <button onClick={save} disabled={status === 'Saving…'}>Save</button>
             </>
           ) : <p>Open a document or create a new one.</p>}

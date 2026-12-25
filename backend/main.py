@@ -1,3 +1,4 @@
+import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,19 +21,59 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Mark(Strict):
+    type: Literal["bold", "italic", "underline"]
+
+
 class Text(Strict):
     type: Literal["text"]
     text: str = Field(min_length=1, max_length=20_000)
+    marks: list[Mark] = []
 
 
 class Paragraph(Strict):
     type: Literal["paragraph"]
-    content: list[Text] = Field(default=[], max_length=100)
+    content: list[Text] = []
+
+
+class Level(Strict):
+    level: Literal[1, 2]
+
+
+class Heading(Strict):
+    type: Literal["heading"]
+    attrs: Level
+    content: list[Text] = []
+
+
+class ListItem(Strict):
+    type: Literal["listItem"]
+    content: list["Block"]
+
+
+class BulletList(Strict):
+    type: Literal["bulletList"]
+    content: list[ListItem]
+
+
+class Numbering(Strict):
+    start: int = 1
+    type: str | None = None
+
+
+class OrderedList(Strict):
+    type: Literal["orderedList"]
+    attrs: Numbering = Numbering()
+    content: list[ListItem]
+
+
+Block = Paragraph | Heading | BulletList | OrderedList
+ListItem.model_rebuild()
 
 
 class Doc(Strict):
     type: Literal["doc"]
-    content: list[Paragraph] = Field(max_length=2_000)
+    content: list[Block] = Field(max_length=2_000)
 
 
 class Save(Strict):
@@ -105,11 +146,14 @@ def read_document(document: dict = Depends(owned_document)) -> dict:
 
 @app.put("/api/documents/{doc_id}")
 def save_document(body: Save, document: dict = Depends(owned_document)) -> dict:
+    content = body.content.model_dump(exclude_unset=True)
+    if len(json.dumps(content)) > 500_000:
+        raise HTTPException(413, "Document is too large (limit 500 KB)")
     with connect() as conn:
         row = conn.execute(
             "UPDATE documents SET title = %s, content = %s, version = version + 1, updated_at = now() "
             "WHERE id = %s AND version = %s RETURNING version",
-            (body.title, Jsonb(body.content.model_dump()), document["id"], body.version),
+            (body.title, Jsonb(content), document["id"], body.version),
         ).fetchone()
     if row is None:
         raise HTTPException(409, "A newer version exists. Copy your text, then reopen the document.")

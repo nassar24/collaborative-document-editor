@@ -5,3 +5,6 @@ nav button { display: block; width: 100%; margin-bottom: 6px; padding: 8px; text
 input, textarea { box-sizing: border-box; width: 100%; margin-bottom: 10px; padding: 12px; font: inherit; border: 1px solid #b8c2cc; }
 textarea { min-height: 60vh; }
 @media (max-width: 700px) { main { grid-template-columns: 1fr; } }
+.toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.toolbar button[aria-pressed='true'] { background: #123a5a; color: #fff; }
+.tiptap { min-height: 60vh; margin-bottom: 10px; padding: 12px; background: #fff; border: 1px solid #b8c2cc; }
