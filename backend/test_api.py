@@ -59,3 +59,14 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(call("alice", "PUT", self.path, self.edit("second"))[0], 409)
         saved = call("alice", "GET", self.path)[1]
         self.assertEqual(saved["content"]["content"][0]["content"][0]["text"], "first")
+
+    def test_shared_user_can_edit_but_not_rename_or_share(self):
+        share = f"{self.path}/shares"
+        self.assertEqual(call("alice", "POST", share, {"username": "bob"})[0], 200)
+        self.assertEqual(call("bob", "PUT", self.path, {**self.edit(), "title": "Untitled"})[0], 200)
+        rename = {**self.edit(), "title": "Bob's title", "version": 2}
+        self.assertEqual(call("bob", "PUT", self.path, rename)[0], 403)
+        self.assertEqual(call("bob", "POST", share, {"username": "carol"})[0], 403)
+        saved = call("alice", "GET", self.path)[1]
+        self.assertEqual((saved["title"], saved["version"], saved["shared_with"]), ("Untitled", 2, ["bob"]))
+        self.assertEqual(call("carol", "GET", self.path)[0], 404)

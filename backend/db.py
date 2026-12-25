@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS documents (
     version INTEGER NOT NULL DEFAULT 1,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS shares (
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    username TEXT NOT NULL REFERENCES users(name),
+    PRIMARY KEY (document_id, username)
+);
 """
 
 

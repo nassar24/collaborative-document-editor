@@ -82,6 +82,10 @@ class Save(Strict):
     version: int
 
 
+class Share(Strict):
+    username: str
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
@@ -97,14 +101,16 @@ def current_user(x_user: str = Header(default="")) -> str:
     return x_user
 
 
-def owned_document(doc_id: int, user: str = Depends(current_user)) -> dict:
-    """404 for strangers, so they cannot tell whether a document exists."""
+def accessible_document(doc_id: int, user: str = Depends(current_user)) -> dict:
+    """The owner or a shared user. Strangers get 404, so they cannot tell it exists."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT id, owner, title, content, version FROM documents WHERE id = %s AND owner = %s",
-            (doc_id, user),
+            "SELECT id, owner, title, content, version, "
+            "ARRAY(SELECT username FROM shares WHERE document_id = d.id ORDER BY username) AS shared_with "
+            "FROM documents d WHERE id = %s",
+            (doc_id,),
         ).fetchone()
-    if row is None:
+    if row is None or user not in (row["owner"], *row["shared_with"]):
         raise HTTPException(404, "Document not found")
     return row
 
@@ -124,7 +130,10 @@ def health() -> dict[str, str]:
 def list_documents(user: str = Depends(current_user)) -> list[dict]:
     with connect() as conn:
         return conn.execute(
-            "SELECT id, title FROM documents WHERE owner = %s ORDER BY updated_at DESC", (user,)
+            "SELECT id, title, owner FROM documents d WHERE owner = %s "
+            "OR EXISTS (SELECT 1 FROM shares WHERE document_id = d.id AND username = %s) "
+            "ORDER BY updated_at DESC",
+            (user, user),
         ).fetchall()
 
 
@@ -132,20 +141,27 @@ def list_documents(user: str = Depends(current_user)) -> list[dict]:
 def create_document(user: str = Depends(current_user)) -> dict:
     empty = {"type": "doc", "content": []}
     with connect() as conn:
-        return conn.execute(
+        row = conn.execute(
             "INSERT INTO documents (owner, title, content) VALUES (%s, %s, %s) "
             "RETURNING id, owner, title, content, version",
             (user, "Untitled", Jsonb(empty)),
         ).fetchone()
+    return {**row, "shared_with": []}
 
 
 @app.get("/api/documents/{doc_id}")
-def read_document(document: dict = Depends(owned_document)) -> dict:
+def read_document(document: dict = Depends(accessible_document)) -> dict:
     return document
 
 
 @app.put("/api/documents/{doc_id}")
-def save_document(body: Save, document: dict = Depends(owned_document)) -> dict:
+def save_document(
+    body: Save, user: str = Depends(current_user), document: dict = Depends(accessible_document)
+) -> dict:
+    # A stale title is a conflict (409 below), not a rename attempt.
+    is_rename = body.version == document["version"] and body.title != document["title"]
+    if is_rename and user != document["owner"]:
+        raise HTTPException(403, "Only the owner can rename this document")
     content = body.content.model_dump(exclude_unset=True)
     if len(json.dumps(content)) > 500_000:
         raise HTTPException(413, "Document is too large (limit 500 KB)")
@@ -158,6 +174,23 @@ def save_document(body: Save, document: dict = Depends(owned_document)) -> dict:
     if row is None:
         raise HTTPException(409, "A newer version exists. Copy your text, then reopen the document.")
     return row
+
+
+@app.post("/api/documents/{doc_id}/shares")
+def share_document(
+    body: Share, user: str = Depends(current_user), document: dict = Depends(accessible_document)
+) -> dict:
+    if user != document["owner"]:
+        raise HTTPException(403, "Only the owner can share this document")
+    if body.username not in USERS:
+        raise HTTPException(422, "Unknown user")
+    if body.username == user:
+        raise HTTPException(422, "You already own this document")
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO shares VALUES (%s, %s) ON CONFLICT DO NOTHING", (document["id"], body.username)
+        )
+    return {"shared_with": sorted({*document["shared_with"], body.username})}
 
 
 # Mounted last so API routes take priority over the React build.
