@@ -18,8 +18,8 @@
 | `AI_WORKFLOW.md` | The AI workflow note: tools, where AI helped, what was changed or rejected, how it was verified |
 | `SUBMISSION.md` | This file |
 | `VIDEO_URL.txt` | Link to the 3–5 minute walkthrough |
-| `docs/screenshots/` | Four screenshots of the running app (editor, sharing, read-only view, phone width) |
-| `backend/` | FastAPI service (`main.py`, `db.py`, `importer.py`), tests (`test_api.py`), requirements |
+| `docs/screenshots/` | Five screenshots of the running app (editor, sharing, version history, read-only view, phone width) |
+| `backend/` | FastAPI service (`main.py`, `db.py`, `importer.py`, `markdown.py`), tests (`test_api.py`), requirements |
 | `frontend/` | React app (`src/…`), Vite config, lockfile |
 | `Dockerfile`, `.dockerignore`, `docker-compose.yml` | Single-service build used by Railway, plus a local one-command stack |
 | `.env.example` | The one environment variable the backend needs (`DATABASE_URL`) |
@@ -51,6 +51,13 @@ compared immediately.
    rejected by the API with `415`).
 7. **Delete** (trash icon, owner only) asks for confirmation and closes the document for anyone
    who has it open.
+8. **Version history** (clock icon): after a few edits, tell the two tabs apart by picking an
+   older version in the list — the preview shows its content in full. Press **Restore vN**: the
+   old text comes back as a *new* version on top (nothing is erased), and the other tab picks
+   the change up live. As bob (viewer) the same dialog lists history but has no Restore button.
+9. **Export** (download icon): downloads `<title>.md`. Open it: headings are `#`/`##`
+   lists are `-` / `1.`, bold/italic are `**`/`*` and underline is `<u>…</u>` (Markdown has no
+   underline).
 
 To prove the server-side rules without the UI:
 
@@ -72,20 +79,23 @@ from `GET /api/documents` with an `x-user` header.)
 bullet and numbered lists, undo/redo), autosave + Ctrl/Cmd+S, reopen, persistence, delete,
 sharing as editor or viewer, change role, revoke access, "My documents" / "Shared with me"
 separation, search, import of `.txt` / `.md` / `.docx` with server-side validation and clear
-errors, live presence, live updates between open tabs, conflict detection (409) with a recovery
-path, responsive layout, 9 backend integration tests, deployed URL, README, architecture note,
-this file.
+errors, version history (per-save snapshots with author + time, preview, restore, newest 50
+kept), Markdown export, live presence, live updates between open tabs, conflict detection
+(409) with a recovery path, responsive layout, 12 backend integration tests, deployed URL,
+README, architecture note, this file.
 
 **Incomplete / known limitations:** mocked auth (a user switcher, not a login); no real-time
 keystroke merging — other tabs update when a save lands and simultaneous edits surface as a
 conflict; live presence is single-instance (in-memory hub); `.docx` import keeps paragraphs,
 headings and lists but not bold/italic, tables or images; `.md` import keeps headings and flat
-lists only; no share links, comments, version history or PDF/Markdown export; no images in
+lists only; history is per save (not per keystroke), keeps the newest 50 snapshots, has no
+diff view, and restore brings back content but not that version's title; export is Markdown
+only (underline becomes `<u>…</u>`); no share links, comments, PDF export or images in
 documents.
 
 **With another 2–4 hours I would build:** (1) focus/claim locks or a Yjs-based merge so two
 people can type in the same paragraph without a conflict banner; (2) real auth (magic link) on
-top of the existing `users` table so the demo can be shared safely; (3) Markdown/PDF export
-and inline images; (4) CI running the 9 tests + a Docker build, with a smoke test against the
-deployed URL; (5) move the presence hub to Postgres `LISTEN/NOTIFY` or Redis before running
-more than one instance.
+top of the existing `users` table so the demo can be shared safely; (3) a diff view in history
+("what changed between v3 and v4") plus PDF export and inline images; (4) CI running the 12
+tests + a Docker build, with a smoke test against the deployed URL; (5) move the presence hub
+to Postgres `LISTEN/NOTIFY` or Redis before running more than one instance.

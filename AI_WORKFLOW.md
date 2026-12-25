@@ -12,6 +12,9 @@ The brief asks how AI was actually used, not how much. This is the honest accoun
   iteration: roles, autosave, delete, live presence, `.docx` import, full UI rewrite, tests and
   these documents. In that session the assistant read the repository, changed code, ran the
   test suite against a local Postgres, and drove two browser tabs to check the live features.
+- **Hermes again** for the follow-up stretch: Markdown export and version history (new table,
+  three endpoints, the history dialog, a restore flow, three more tests, and updates to every
+  document).
 
 I stayed the decision-maker: I chose the scope, deployed, tested steps on the live URL, and
 rejected or asked for changes when the output was not good enough.
@@ -23,9 +26,10 @@ rejected or asked for changes when the output was not good enough.
 | Boilerplate that is easy to get subtly wrong | FastAPI + psycopg wiring, Tiptap + Vite setup, Docker multi-stage file, README command blocks | Absorbed the setup work that is usually 20–30 minutes of each step |
 | The content schema | Wrote the Pydantic models (`extra="forbid"`, 2,000-block cap, 20,000-char text cap) mirroring the toolbar | This is the part I would have under-specified under time pressure |
 | Repetitive implementation | The Tiptap toolbar, icon set, CSS system, sidebar, share modal, toast/dialog plumbing | A first full draft of the UI in one pass, which I then reviewed and adjusted |
-| Tests | Integration-test harness using `urlopen` against an in-process uvicorn, plus the 9 cases | Kept the suite dependency-free |
+| Tests | Integration-test harness using `urlopen` against an in-process uvicorn, plus the 12 cases | Kept the suite dependency-free |
 | Investigation | Debugged "presence not showing" down to the missing `websockets` package, and the CSS specificity bug hiding the sidebar close button | Two real bugs I would have spent much longer on |
 | Writing | Drafting README / architecture / this note from the code | The docs exist at all, which is usually what slips |
+| Follow-up features | Version snapshots (table + migration + backfill), the JSON→Markdown serializer, the history dialog with lazy preview, and the tests for both | Two stretch features in one pass, each fitting the existing permission and version model |
 
 ## What I changed or rejected from AI output
 
@@ -61,9 +65,11 @@ rejected or asked for changes when the output was not good enough.
 
 1. **`npm run build`** after every frontend change — the only frontend "type check" available.
 2. **`python -m unittest -v`** in `backend/` against a throwaway local Postgres
-   (pgserver): 9/9 pass. It covers stranger 404s, stale-save 409 with the first save intact,
+   (pgserver): 12/12 pass. It covers stranger 404s, stale-save 409 with the first save intact,
    editor-can-edit-but-not-rename/share/delete, viewer read-only, role change + revoke, owner
-   delete, and import accept/reject cases including a hand-built `.docx`.
+   delete, import accept/reject cases including a hand-built `.docx`, the exact Markdown export
+   string and filename header, the version sequence and author per save, and that restoring
+   an old version creates a new one while a viewer's restore is refused.
 3. **Two-tab browser run** against a local server, using a real Chromium via CDP:
    create → type → bold → autosave → reload → reopen; share bob as viewer, carol as editor;
    open as bob in a second tab and confirm read-only UI; type as alice and watch bob's tab
@@ -71,6 +77,11 @@ rejected or asked for changes when the output was not good enough.
    both tabs dirty at once and confirm the "alice saved a newer version" banner with
    **Load their version**; import a `.md` file through the real file input; delete a shared
    document and confirm bob's tab is closed out of it; presence avatars appear and disappear.
+   For the follow-up: edit → the history list gains a version → select an older one → preview
+   → **Restore** → the editor shows the old text and the list gains a new "Current" version
+   (the old one is still there); as bob the same dialog has no Restore button; and clicking the
+   export icon produced a real `Q1 launch plan.md` download whose contents were opened and
+   read back.
 4. **Screenshots** (in `docs/screenshots/`) were taken from that same running app.
 5. **Neon migration** was applied to the real database with the app's own `init_db()` and the
    `shares` rows were inspected: existing rows became `role = 'editor'`, which matches how

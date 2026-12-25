@@ -4,6 +4,7 @@ import { api, apiImport, apiUsers, wsUrl, CLIENT } from './api';
 import Editor from './Editor';
 import Sidebar from './Sidebar';
 import ShareModal from './ShareModal';
+import HistoryModal from './HistoryModal';
 import { ConfirmDialog, Toasts } from './Dialogs';
 import { Icon } from './icons';
 import { avatarColor, timeAgo } from './helpers';
@@ -21,6 +22,7 @@ function App() {
   const [peers, setPeers] = useState([]);
   const [remote, setRemote] = useState(null);       // a newer version saved elsewhere while we were dirty
   const [shareOpen, setShareOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [toasts, setToasts] = useState([]);
   const [query, setQuery] = useState('');
@@ -227,6 +229,55 @@ function App() {
     if (current) setDoc({ ...current, shared_with });
   }, [setDoc]);
 
+  // ---- export and history -------------------------------------------------
+
+  const exportMarkdown = useCallback(async () => {
+    const current = docRef.current;
+    if (!current) return;
+    try {
+      const response = await fetch(`/api/documents/${current.id}/export`, {
+        headers: { 'x-user': userRef.current },
+      });
+      if (!response.ok) throw new Error('Could not export this document.');
+      const href = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = `${(current.title || 'Untitled').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Untitled'}.md`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(href);
+      toast('Exported as Markdown.', 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }, [toast]);
+
+  // A restore is a normal save: the old content becomes the next version and
+  // still goes through the role check and the version-conflict rule.
+  const restoreVersion = useCallback(async (target) => {
+    if (dirtyRef.current) await flush();
+    const current = docRef.current;
+    if (!current || current.role === 'viewer') return false;
+    try {
+      const result = await api(
+        userRef.current, `/${current.id}`, 'PUT',
+        { title: current.title, content: target.content, version: current.version },
+        { 'x-client': CLIENT },
+      );
+      clearTimeout(timerRef.current);
+      dirtyRef.current = false;
+      setDoc({ ...current, content: target.content, version: result.version, updated_at: result.updated_at, rev: (current.rev || 0) + 1 });
+      setStatus({ state: 'saved' });
+      refreshList();
+      toast(`Restored version ${target.version} as v${result.version}.`, 'success');
+      return true;
+    } catch (error) {
+      toast(error.message, 'error');
+      return false;
+    }
+  }, [flush, refreshList, setDoc, setStatus, toast]);
+
   // ---- data loading -------------------------------------------------------
 
   useEffect(() => {
@@ -243,6 +294,7 @@ function App() {
     setStatus({ state: 'idle' });
     setPeers([]);
     setRemote(null);
+    setHistoryOpen(false);
     setList(null);
     setQuery('');
     refreshList();
@@ -424,6 +476,16 @@ function App() {
               </div>
             )}
             {doc && <SaveStatus status={status} onRetry={() => saveNowRef.current()} />}
+            {doc && (
+              <>
+                <button type="button" className="icon-btn" onClick={() => setHistoryOpen(true)} aria-label="Version history" title="Version history">
+                  <Icon name="history" size={17} />
+                </button>
+                <button type="button" className="icon-btn" onClick={exportMarkdown} aria-label="Export as Markdown" title="Export as Markdown">
+                  <Icon name="download" size={17} />
+                </button>
+              </>
+            )}
             {doc && isOwner && (
               <button type="button" className="btn" onClick={() => setShareOpen(true)}><Icon name="share" size={15} />Share</button>
             )}
@@ -495,6 +557,9 @@ function App() {
 
       {shareOpen && doc && (
         <ShareModal doc={doc} user={user} users={users} onClose={() => setShareOpen(false)} onSharedWith={syncSharedWith} />
+      )}
+      {historyOpen && doc && (
+        <HistoryModal doc={doc} user={user} onClose={() => setHistoryOpen(false)} onRestore={restoreVersion} />
       )}
       {confirmDelete && (
         <ConfirmDialog

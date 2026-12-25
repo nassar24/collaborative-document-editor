@@ -11,8 +11,10 @@ editor or a viewer, and watch their changes land live.
 | Editor | Sharing |
 | --- | --- |
 | ![Editor with presence](docs/screenshots/01-editor.png) | ![Share dialog](docs/screenshots/02-sharing.png) |
-| **View-only access** | **Phone width** |
-| ![Read-only view](docs/screenshots/03-viewer.png) | ![Mobile layout](docs/screenshots/04-mobile.png) |
+| **Version history** | **View-only access** |
+| ![Version history dialog](docs/screenshots/05-history.png) | ![Read-only view](docs/screenshots/03-viewer.png) |
+| **Phone width** | |
+| ![Mobile layout](docs/screenshots/04-mobile.png) | |
 
 ## Try it in two minutes
 
@@ -37,6 +39,11 @@ deliberate scope cut, not an oversight (see [ARCHITECTURE.md](ARCHITECTURE.md#au
    `.txt`, `.md` and `.docx` up to 100 KB and turns the file into a new document.
 7. Switch to **carol** and open a document alice never shared — it is not there, and asking
    the API for it returns 404.
+8. Click the **clock** icon in the top bar. Every autosave is a version: pick an older one to
+   preview it, then **Restore vN** — the current text comes back as a *new* version on top, so
+   nothing is erased. A viewer can browse history but gets no Restore button.
+9. Click the **download** icon to save the document as Markdown (`.md`) using the document
+   title as the filename.
 
 ## What is in the product
 
@@ -44,6 +51,8 @@ deliberate scope cut, not an oversight (see [ARCHITECTURE.md](ARCHITECTURE.md#au
 | --- | --- |
 | Documents | Create, rename, edit, delete, search the sidebar, reopen. Autosave 1.2 s after the last keystroke, plus Ctrl/Cmd+S. |
 | Rich text | Bold, italic, underline, H1, H2, bulleted and numbered lists, undo/redo. Stored as ProseMirror/Tiptap JSON, not HTML. |
+| Version history | Every save is snapshotted (author + timestamp, newest 50 kept per document). Preview any version, restore it as a new version. Viewers can read history; only owners and editors can restore. |
+| Export | One click downloads the current document as Markdown (`#` headings, lists, `**bold**`, `*italic*`, `<u>underline</u>`). The document title becomes an H1 if the text does not already start with it. |
 | Import | `.txt`, `.md` (headings + flat lists), `.docx` (paragraphs, headings, numbered/bulleted items) up to 100 KB. Upload button, empty-state button, or drag-and-drop. Limits are shown in the UI. |
 | Sharing | Owner grants **editor** or **viewer** access to another seeded user, changes the role, or revokes it. "My documents" vs "Shared with me" lists. |
 | Permissions | Enforced on the server for every route, not in the UI. See the matrix below. |
@@ -72,6 +81,9 @@ Strangers get **404** rather than 403 so the API does not leak whether a documen
   (bold markers, links, tables, nested lists) is kept as literal text. `.docx`: paragraphs,
   Heading 1/2 styles, bulleted/numbered lists; character formatting, tables and images are not
   preserved. Every import becomes a **new** document; it is not merged into an open draft.
+- Export is Markdown only. Underline has no Markdown syntax, so it is written as inline HTML
+  (`<u>…</u>`). Export includes the current title; it does not include history or comments
+  (there are none).
 
 ## Run it locally
 
@@ -121,10 +133,12 @@ cd backend
 DATABASE_URL="postgresql://docs:docs@localhost:5432/docs" python -m unittest -v
 ```
 
-Nine tests cover: stranger 404s on read/write/delete/share, list roles, stale save → 409 and
-the first save survives, editor can edit but not rename/share/delete, viewer can read but not
-save, role change + revoke, owner delete, Markdown import with rejected inputs (415/413/422),
-and `.docx` parsing (a hand-built zip, so no extra dependency).
+Twelve tests cover: stranger 404s on read/write/delete/share (and on history/export), list
+roles, stale save → 409 with the first save intact, editor can edit but not rename/share/delete,
+viewer can read but not save, role change + revoke, owner delete, Markdown import with rejected
+inputs (415/413/422), `.docx` parsing (a hand-built zip, so no extra dependency), Markdown
+export output and headers, history recorded per save with the right author, and restoring an
+old version producing a new version while a viewer's restore is refused with 403.
 
 ## Deploy
 
@@ -140,13 +154,14 @@ backend/
   main.py          FastAPI app: content schema, routes, permission checks, WebSocket hub
   db.py            connection helper, schema + idempotent migrations, seeded users
   importer.py      .txt / .md / .docx → editor JSON
+  markdown.py      editor JSON → Markdown (export)
   test_api.py      integration tests (unittest, stdlib HTTP client only)
   requirements.txt
 frontend/
   src/main.jsx     App shell: autosave, conflict handling, live socket, dialogs
   src/Editor.jsx   Tiptap editor + toolbar
   src/Sidebar.jsx  document lists, search, import, account switcher
-  src/ShareModal.jsx, src/Dialogs.jsx
+  src/ShareModal.jsx, src/HistoryModal.jsx, src/Dialogs.jsx
   src/api.js       fetch/upload/socket helpers
   src/icons.jsx, src/helpers.js, src/styles.css
 docs/screenshots/  the images above
@@ -170,6 +185,9 @@ send `x-client` to keep the live socket from echoing the save back to its own ta
 | `DELETE` | `/api/documents/{id}` | owner | `204`; notifies open tabs |
 | `POST` | `/api/documents/{id}/shares` | owner | `{username, role}` upsert |
 | `DELETE` | `/api/documents/{id}/shares/{username}` | owner | revoke |
+| `GET` | `/api/documents/{id}/versions` | owner/editor/viewer | list `{version, title, saved_by, saved_at}` newest first |
+| `GET` | `/api/documents/{id}/versions/{n}` | owner/editor/viewer | one snapshot incl. content; 404 if missing |
+| `GET` | `/api/documents/{id}/export` | owner/editor/viewer | `text/markdown` attachment named after the title |
 | `WS` | `/api/documents/{id}/ws?user=&client=` | anyone with access | presence + `updated` / `access` / `deleted` events |
 
 ## Known limits (deliberate)
@@ -180,10 +198,16 @@ send `x-client` to keep the live socket from echoing the save back to its own ta
   live indicators would miss.
 - No real-time text sync: the other tab updates when a save lands (≈1 s), not keystroke by
   keystroke. Simultaneous edits surface as a conflict banner instead of being merged.
-- No document history/undo beyond the current editing session, no comments, no PDF/HTML export,
-  no share links, no avatars/images in documents.
+- History is per *save*, not per keystroke, and keeps the newest 50 snapshots per document.
+  There is no side-by-side diff view, and restoring brings back the content, not the title of
+  that version. Autosave means a burst of typing produces several versions.
+- No comments, no PDF/HTML export, no share links, no images in documents.
 - A conflict requires "Load latest" (or copying your text out); there is no three-way merge.
 - `python -m unittest` needs a running Postgres; there is no SQLite fallback.
+
+History and export are read-only views of stored data, so viewers can use them too; restoring
+goes through the normal `PUT` (role check + version conflict) and therefore cannot be used to
+sidestep the permissions.
 
 Further reading: [ARCHITECTURE.md](ARCHITECTURE.md) for decisions and tradeoffs,
 [AI_WORKFLOW.md](AI_WORKFLOW.md) for how AI was used, [SUBMISSION.md](SUBMISSION.md) for the

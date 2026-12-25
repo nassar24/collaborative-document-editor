@@ -26,14 +26,14 @@ const BUTTONS = [
 
 const isActive = (editor, button) => (button.active ? button.active(editor) : editor.isActive(button.key));
 
-export default function Editor({ initial, readOnly, onChange }) {
+export default function Editor({ initial, readOnly, onChange, toolbar = true }) {
   const editor = useEditor({
     extensions,
     content: initial.content.length ? initial : { type: 'doc', content: [{ type: 'paragraph' }] },
     editable: !readOnly,
     shouldRerenderOnTransaction: true, // keeps the toolbar state current
-    editorProps: { attributes: { 'aria-label': 'Document content', spellcheck: 'true' } },
-    onUpdate: ({ editor: instance }) => onChange(instance.getJSON()),
+    editorProps: { attributes: { 'aria-label': toolbar ? 'Document content' : 'Version preview', spellcheck: 'true' } },
+    onUpdate: ({ editor: instance }) => toolbar && onChange(instance.getJSON()),
   });
 
   useEffect(() => { editor?.setEditable(!readOnly, false); }, [editor, readOnly]);
@@ -41,31 +41,33 @@ export default function Editor({ initial, readOnly, onChange }) {
 
   return (
     <>
-      <div className={`toolbar${readOnly ? ' is-readonly' : ''}`} role="toolbar" aria-label="Formatting">
-        <div className="toolbar-group">
-          <button type="button" className="tool" title="Undo (Ctrl+Z)" aria-label="Undo"
-            disabled={readOnly || !editor.can().undo()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().undo().run()}><Icon name="undo" /></button>
-          <button type="button" className="tool" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"
-            disabled={readOnly || !editor.can().redo()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => editor.chain().focus().redo().run()}><Icon name="redo" /></button>
+      {toolbar && (
+        <div className={`toolbar${readOnly ? ' is-readonly' : ''}`} role="toolbar" aria-label="Formatting">
+          <div className="toolbar-group">
+            <button type="button" className="tool" title="Undo (Ctrl+Z)" aria-label="Undo"
+              disabled={readOnly || !editor.can().undo()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().undo().run()}><Icon name="undo" /></button>
+            <button type="button" className="tool" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"
+              disabled={readOnly || !editor.can().redo()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().redo().run()}><Icon name="redo" /></button>
+          </div>
+          {BUTTONS.map((button, index) => (button === DIVIDER ? (
+            <span key={`divider-${index}`} className="tool-divider" aria-hidden="true" />
+          ) : (
+            <button key={button.key} type="button" className="tool" data-active={isActive(editor, button)}
+              title={button.shortcut ? `${button.label} (${button.shortcut})` : button.label}
+              aria-label={button.label} aria-pressed={isActive(editor, button)} disabled={readOnly}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => button.run(editor.chain().focus()).run()}>
+              <Icon name={button.icon} />
+            </button>
+          )))}
+          {readOnly && <span className="toolbar-note">Read-only — you have view access</span>}
         </div>
-        {BUTTONS.map((button, index) => (button === DIVIDER ? (
-          <span key={`divider-${index}`} className="tool-divider" aria-hidden="true" />
-        ) : (
-          <button key={button.key} type="button" className="tool" data-active={isActive(editor, button)}
-            title={button.shortcut ? `${button.label} (${button.shortcut})` : button.label}
-            aria-label={button.label} aria-pressed={isActive(editor, button)} disabled={readOnly}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => button.run(editor.chain().focus()).run()}>
-            <Icon name={button.icon} />
-          </button>
-        )))}
-        {readOnly && <span className="toolbar-note">Read-only — you have view access</span>}
-      </div>
-      <div className="paper">
+      )}
+      <div className={`paper${toolbar ? '' : ' preview'}`}>
         <EditorContent editor={editor} />
       </div>
     </>

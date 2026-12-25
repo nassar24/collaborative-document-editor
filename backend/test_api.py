@@ -95,6 +95,17 @@ class DocumentTests(unittest.TestCase):
     def share(self, username, role="editor"):
         return call("alice", "POST", f"{self.path}/shares", {"username": username, "role": role})
 
+    def export(self, user="alice"):
+        request = Request(f"{BASE}{self.path}/export", headers={"x-user": user})
+        try:
+            with urlopen(request) as response:
+                return response.status, response.read().decode(), dict(response.headers)
+        except HTTPError as error:
+            return error.code, None, {}
+
+    def versions(self, user="alice"):
+        return call(user, "GET", f"{self.path}/versions")[1]
+
     def test_stranger_gets_404(self):
         self.assertEqual(call("bob", "GET", self.path)[0], 404)
         self.assertEqual(call("bob", "PUT", self.path, self.edit())[0], 404)
@@ -158,6 +169,70 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(upload("alice", "big.txt", b"x" * 100_001)[0], 413)
         self.assertEqual(upload("alice", "binary.txt", b"\x00\x01\x02")[0], 422)
         self.assertEqual(upload("alice", "broken.docx", b"not a zip")[0], 422)
+
+    def test_export_markdown(self):
+        content = {"type": "doc", "content": [
+            {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "Plan"}]},
+            {"type": "paragraph", "content": [
+                {"type": "text", "text": "Ship "},
+                {"type": "text", "text": "bold", "marks": [{"type": "bold"}]},
+                {"type": "text", "text": " and "},
+                {"type": "text", "text": "underlined", "marks": [{"type": "underline"}]},
+                {"type": "text", "text": " and "},
+                {"type": "text", "text": "italic", "marks": [{"type": "italic"}]},
+            ]},
+            {"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "first"}]}]}]},
+            {"type": "orderedList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "one"}]}]}]},
+        ]}
+        body = {"title": "Plan", "version": 1, "content": content}
+        self.assertEqual(call("alice", "PUT", self.path, body)[0], 200)
+        status, text, headers = self.export("alice")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["content-type"].startswith("text/markdown"))
+        self.assertTrue(headers["content-disposition"].startswith('attachment; filename="Plan.md"'))
+        self.assertEqual(text, "# Plan\n\nShip **bold** and <u>underlined</u> and *italic*\n\n- first\n\n1. one\n")
+
+        # a title that is not the first heading is added on top
+        self.assertEqual(call("alice", "PUT", self.path, {**body, "title": "Q1 plan", "version": 2})[0], 200)
+        self.assertTrue(self.export("alice")[1].startswith("# Q1 plan\n\n# Plan\n"))
+
+        # strangers cannot export; viewers can
+        self.assertEqual(self.export("bob")[0], 404)
+        self.share("bob", "viewer")
+        self.assertEqual(self.export("bob")[0], 200)
+
+    def test_history_records_each_save_and_restoring_is_a_new_version(self):
+        self.assertEqual([(v["version"], v["saved_by"]) for v in self.versions()], [(1, "alice")])
+        self.assertEqual(call("alice", "PUT", self.path, self.edit("first"))[0], 200)
+        self.assertEqual(call("alice", "PUT", self.path, self.edit("second", version=2))[0], 200)
+        self.assertEqual([v["version"] for v in self.versions()], [3, 2, 1])
+        self.assertEqual(self.versions()[0]["title"], "Plan")
+
+        text = lambda content: content["content"][0]["content"][0]["text"]
+        self.assertEqual(call("alice", "GET", f"{self.path}/versions/1")[1]["content"]["content"], [])
+        v2 = call("alice", "GET", f"{self.path}/versions/2")[1]
+        self.assertEqual(text(v2["content"]), "first")
+
+        # restoring v2 over the current document creates v4 carrying v2's text
+        self.assertEqual(call("alice", "PUT", self.path, {"title": "Plan", "version": 3, "content": v2["content"]})[0], 200)
+        saved = call("alice", "GET", self.path)[1]
+        self.assertEqual((saved["version"], text(saved["content"])), (4, "first"))
+        self.assertEqual(self.versions()[0]["version"], 4)
+        self.assertEqual(call("alice", "GET", f"{self.path}/versions/99")[0], 404)
+
+        # an editor's save is attributed to them; a viewer can read history but not restore
+        self.share("bob", "editor")
+        self.assertEqual(call("bob", "PUT", self.path, {**self.edit("by bob"), "title": "Plan", "version": 4})[0], 200)
+        self.assertEqual(self.versions()[0]["saved_by"], "bob")
+        self.share("carol", "viewer")
+        self.assertEqual(call("carol", "GET", f"{self.path}/versions")[0], 200)
+        self.assertEqual(call("carol", "GET", f"{self.path}/versions/2")[0], 200)
+        self.assertEqual(call("carol", "PUT", self.path, {"title": "Plan", "version": 5, "content": v2["content"]})[0], 403)
+
+    def test_history_and_export_are_hidden_from_strangers(self):
+        self.assertEqual(call("bob", "GET", f"{self.path}/versions")[0], 404)
+        self.assertEqual(call("bob", "GET", f"{self.path}/versions/1")[0], 404)
+        self.assertEqual(self.export("bob")[0], 404)
 
     def test_import_docx_keeps_headings_and_lists(self):
         status, doc = upload("alice", "spec.docx", minimal_docx())

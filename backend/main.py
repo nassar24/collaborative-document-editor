@@ -1,25 +1,29 @@
 import io
 import json
 import logging
+import re
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 from xml.etree import ElementTree
 
 import psycopg
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from typing_extensions import Annotated
 
-from db import ROLES, USERS, connect, init_db
+from db import USERS, connect, init_db
 from importer import docx_to_blocks, to_blocks
+from markdown import to_markdown
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_UPLOAD = 100_000
 ALLOWED_IMPORTS = (".txt", ".md", ".docx")
+HISTORY_LIMIT = 50  # snapshots kept per document; older ones are pruned on save
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
@@ -175,6 +179,19 @@ def require_owner(document: dict, user: str) -> None:
         raise HTTPException(403, "Only the owner can do that")
 
 
+def snapshot(conn: psycopg.Connection, doc_id: int, version: int, title: str, content: dict, user: str) -> None:
+    """Records one saved state and keeps the newest HISTORY_LIMIT snapshots."""
+    conn.execute(
+        "INSERT INTO document_versions (document_id, version, title, content, saved_by) "
+        "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+        (doc_id, version, title, Jsonb(content), user),
+    )
+    conn.execute(
+        "DELETE FROM document_versions WHERE document_id = %s AND version <= %s",
+        (doc_id, version - HISTORY_LIMIT),
+    )
+
+
 # --- routes ----------------------------------------------------------------
 
 
@@ -217,6 +234,7 @@ def create_document(user: str = Depends(current_user)) -> dict:
             "RETURNING id, owner, title, content, version",
             (user, "Untitled", Jsonb(empty)),
         ).fetchone()
+        snapshot(conn, row["id"], row["version"], row["title"], row["content"], user)
     return {**row, "role": "owner", "shared_with": []}
 
 
@@ -253,6 +271,7 @@ async def import_document(file: UploadFile = File(...), user: str = Depends(curr
             "RETURNING id, owner, title, content, version",
             (user, name.stem.strip()[:120] or "Untitled", Jsonb(content)),
         ).fetchone()
+        snapshot(conn, row["id"], row["version"], row["title"], row["content"], user)
     return {**row, "role": "owner", "shared_with": []}
 
 
@@ -283,6 +302,8 @@ async def save_document(
             "WHERE id = %s AND version = %s RETURNING version, updated_at",
             (body.title, Jsonb(content), document["id"], body.version),
         ).fetchone()
+        if row is not None:
+            snapshot(conn, document["id"], row["version"], body.title, content, user)
     if row is None:
         raise HTTPException(409, "A newer version exists. Copy your text, then reopen the document.")
     await hub.broadcast(
@@ -339,6 +360,45 @@ async def revoke_share(
         ).fetchall()
     await hub.broadcast(document["id"], {"type": "access", "shared_with": shares})
     return {"shared_with": shares}
+
+
+# --- history and export ----------------------------------------------------
+# Both are read-only views of what is already stored, so viewers and editors
+# can use them too. Restoring a version is a normal PUT with that version's
+# content, which means it becomes a new version and still goes through the
+# permission check and the version-conflict rule.
+
+
+@app.get("/api/documents/{doc_id}/versions")
+def list_versions(document: dict = Depends(accessible_document)) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT version, title, saved_by, saved_at FROM document_versions "
+            "WHERE document_id = %s ORDER BY version DESC",
+            (document["id"],),
+        ).fetchall()
+
+
+@app.get("/api/documents/{doc_id}/versions/{version}")
+def read_version(version: int, document: dict = Depends(accessible_document)) -> dict:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT version, title, content, saved_by, saved_at FROM document_versions "
+            "WHERE document_id = %s AND version = %s",
+            (document["id"], version),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Version not found")
+    return row
+
+
+@app.get("/api/documents/{doc_id}/export")
+def export_markdown(document: dict = Depends(accessible_document)) -> Response:
+    markdown = to_markdown(document["content"], document["title"])
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", document["title"]).strip("-.")[:80] or "document"
+    utf8_name = quote(f"{document['title']}.md")
+    headers = {"Content-Disposition": f"attachment; filename=\"{stem}.md\"; filename*=UTF-8''{utf8_name}"}
+    return Response(markdown, media_type="text/markdown; charset=utf-8", headers=headers)
 
 
 # --- websocket -------------------------------------------------------------
